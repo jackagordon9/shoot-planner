@@ -68,6 +68,11 @@ main{max-width:1080px;margin:0 auto;padding:28px max(4vw,16px) 120px}
 .mtop .where[data-act]{cursor:pointer}.mtop .where .sp{color:#f2f2f2;text-decoration:underline;text-underline-offset:3px}
 #savebanner{position:fixed;left:0;right:0;top:0;z-index:90;background:#b00020;color:#fff;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;font-size:14px;line-height:1.4}
 #savebanner button{margin-left:6px;background:#fff;color:#b00020;border:0;min-height:36px;padding:0 12px;border-radius:2px;font-weight:600}
+#updbanner{position:fixed;left:12px;right:12px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:45;background:var(--ink);color:var(--bg);padding:12px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:15px;border-radius:4px;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+#updbanner button{background:var(--bg);color:var(--ink);border:0;min-height:40px;padding:0 14px;font-weight:600;border-radius:2px;white-space:nowrap}
+.perm{display:inline-block;font-size:12px;padding:2px 8px;margin:4px 0;border:1px solid var(--ink)}
+.perm.warn{background:#b00020;color:#fff;border-color:#b00020}.perm.ok{border-color:var(--line);color:var(--mute)}
+.permnote{background:#fbe9ec;color:#111;padding:12px 14px;margin:0 0 18px;font-size:15px}
 .imgfail{display:flex;align-items:center;justify-content:center;text-align:center;width:100%;height:100%;min-height:60px;padding:6px;font-size:12px;line-height:1.3;color:var(--mute);background:var(--soft)}
 .mode .imgfail{background:#111;color:#999;font-size:15px}
 .spot .btn{min-height:38px;font-size:14px;padding:0 12px}
@@ -195,7 +200,7 @@ function db(){return dbp||(dbp=new Promise((res,rej)=>{const r=indexedDB.open(DB
  r.onsuccess=()=>{const d=r.result;d.onclose=()=>{dbp=null};d.onversionchange=()=>{d.close();dbp=null};res(d)};r.onerror=()=>{dbp=null;rej(r.error)};r.onblocked=()=>{}}))}
 function txOnce(d,store,mode,fn){return new Promise((res,rej)=>{let t;try{t=d.transaction(store,mode)}catch(e){return rej(e)}const s=t.objectStore(store);let out;const r=fn(s);if(r)r.onsuccess=()=>{out=r.result};t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error||new Error('Transaction aborted'))})}
 // iPhone Safari can drop the database connection ("Connection to Indexed Database server lost"); reopen it and retry instead of failing.
-async function tx(store,mode,fn){let last;for(let attempt=0;attempt<3;attempt++){try{return await txOnce(await db(),store,mode,fn)}catch(e){last=e;if(e&&e.name==='QuotaExceededError')throw e;
+async function tx(store,mode,fn){let last;for(let attempt=0;attempt<3;attempt++){try{return await txOnce(await db(),store,mode,fn)}catch(e){last=e;logError('DB',e,`${store} ${mode} try ${attempt+1}`);if(e&&e.name==='QuotaExceededError')throw e;
   try{const d=await dbp;d&&d.close()}catch(_){}dbp=null;await new Promise(r=>setTimeout(r,150*(attempt+1)))}}throw last}
 const iget=(s,k)=>tx(s,'readonly',st=>st.get(k));
 const iput=(s,k,v)=>tx(s,'readwrite',st=>st.put(v,k));
@@ -203,6 +208,19 @@ const idel=(s,k)=>tx(s,'readwrite',st=>st.delete(k));
 const ikeys=s=>tx(s,'readonly',st=>st.getAllKeys());
 const iclear=s=>tx(s,'readwrite',st=>st.clear());
 
+const APP_VERSION=9,APP_DATE='2026-11-21';
+/* problem report: errors are logged locally (localStorage, so it survives database trouble) and can be shared from Settings */
+const ELOG='hh-errors';
+function readLog(){try{return JSON.parse(localStorage.getItem(ELOG)||'[]')}catch(e){return[]}}
+function logError(code,err,ctx){try{const l=readLog();l.push({t:new Date().toISOString(),v:APP_VERSION,code,msg:String(err&&(err.name&&err.message?err.name+': '+err.message:err.message)||err||'').slice(0,300),ctx:ctx?String(ctx).slice(0,120):undefined});localStorage.setItem(ELOG,JSON.stringify(l.slice(-60)))}catch(e){}}
+function fail(code,msg,err){logError(code,err,msg);toast(`${msg} · code ${code}`)}
+window.addEventListener('error',e=>{if(e.target&&e.target.tagName)return;logError('JS',(e.message||'error')+(e.filename?' @'+e.filename.split('/').pop()+':'+e.lineno:''))});
+window.addEventListener('unhandledrejection',e=>logError('ASYNC',e.reason));
+// crash detection: a flag is set while the app is on screen and cleared when it's hidden; if it's still set at launch, the app was killed while in use
+const lastAct=()=>{try{return localStorage.getItem('hh-last')||'unknown'}catch(e){return'unknown'}};
+let crashedLastTime=false;try{if(localStorage.getItem('hh-running')){crashedLastTime=true;logError('CRASH','App closed unexpectedly while in use',`last action: ${lastAct()}`)}}catch(e){}
+const markRunning=on=>{try{on?localStorage.setItem('hh-running',String(Date.now())):localStorage.removeItem('hh-running')}catch(e){}};markRunning(true);
+document.addEventListener('visibilitychange',()=>markRunning(document.visibilityState==='visible'));window.addEventListener('pagehide',()=>markRunning(false));
 const STANDALONE=navigator.standalone===true||(window.matchMedia&&matchMedia('(display-mode: standalone)').matches);
 let OFFLINE_OK=false;
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
@@ -216,7 +234,7 @@ let ui={view:'home',shootId:null,tab:'plan'};
 let saveT=null,storageOK=true;
 function save(){clearTimeout(saveT);saveT=setTimeout(flush,250)}
 async function flush(){clearTimeout(saveT);try{await iput('kv','state',S);await iput('kv','ui',ui);if(!storageOK){storageOK=true;saveBanner(false);toast('Saving is working again')}}
- catch(e){storageOK=false;saveBanner(true,e);clearTimeout(retryT);retryT=setTimeout(flush,5000)}}
+ catch(e){storageOK=false;logError('SAVE',e);saveBanner(true,e);clearTimeout(retryT);retryT=setTimeout(flush,5000)}}
 let retryT=null;
 function saveBanner(on,e){let b=$('#savebanner');if(!on){b&&b.remove();return}if(!b){b=document.createElement('div');b.id='savebanner';document.body.appendChild(b)}
  const full=e&&e.name==='QuotaExceededError';b.innerHTML=`<b>${full?'This phone is out of space for the app.':'Changes aren’t saving right now.'}</b> ${full?'Free up storage, then tap Try again.':'Keep this screen open and tap Try again. If it keeps failing, tap Download backup in Settings first, then close the app completely and reopen it.'} <button id="saveretry">Try again</button>`;
@@ -235,16 +253,16 @@ async function shrink(buf,type,max){const blob=new Blob([buf],{type});let src,w0
   const out=await new Promise((res,rej)=>c.toBlob(x=>x?res(x):rej(new Error('encode failed')),'image/jpeg',.85));c.width=c.height=0;return out}finally{cleanup()}}
 function makeThumbs(id){return queue(async()=>{if(await iget('thumbs',id+'|sm')&&await iget('thumbs',id+'|lg'))return true;const r=await iget('images',id);if(!r||!r.buf||!r.buf.byteLength)return false;
  try{for(const[sz,max]of Object.entries(SIZES)){if(await iget('thumbs',id+'|'+sz))continue;const b=await shrink(r.buf,r.type,max);await iput('thumbs',id+'|'+sz,{buf:await b.arrayBuffer(),type:'image/jpeg'})}return true}
- catch(e){console.warn('display copy failed',id,e);return false}})}
+ catch(e){logError('PHOTO-READ',e,id);return false}})}
 async function addImages(files){const ids=[];let bad=0;for(const f of files){const id=uid();const buf=await f.arrayBuffer();if(!buf.byteLength){bad++;continue}
-  try{await iput('images',id,{buf,type:f.type||'image/jpeg',name:f.name||'image',size:f.size,added:Date.now()})}catch(e){bad++;saveBanner(true,e);continue}
+  try{await iput('images',id,{buf,type:f.type||'image/jpeg',name:f.name||'image',size:f.size,added:Date.now()})}catch(e){bad++;logError('PHOTO-SAVE',e,f.name);saveBanner(true,e);continue}
   if(await makeThumbs(id))ids.push(id);else{try{await idel('images',id)}catch(_){}bad++}}
  if(bad)setTimeout(()=>toast(`${bad} photo${bad>1?'s':''} couldn’t be read and ${bad>1?'were':'was'}n’t added. If it’s in iCloud, open it in Photos first so it downloads, then add it again.`),300);
  try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}return ids}
 async function imgURL(id,size='sm'){const key=id+'|'+size;if(urls.has(key))return urls.get(key);if(badImgs.has(id))return'bad';
  let t=await iget('thumbs',key);if(!t){if(!await iget('images',id))return null;if(!await makeThumbs(id)){badImgs.add(id);return'bad'}t=await iget('thumbs',key);if(!t)return'bad'}
  const u=URL.createObjectURL(new Blob([t.buf],{type:t.type}));urls.set(key,u);return u}
-function showFail(el,msg){if(el.dataset.fail)return;el.dataset.fail='1';const s=document.createElement('span');s.className='imgfail';s.textContent=msg;el.replaceWith(s)}
+function showFail(el,msg){if(el.dataset.fail)return;el.dataset.fail='1';logError('PHOTO-SHOW',msg,el.dataset.img);const s=document.createElement('span');s.className='imgfail';s.textContent=msg;el.replaceWith(s)}
 function hydrate(root=document){for(const el of root.querySelectorAll('img[data-img]:not([src]):not([data-fail])')){imgURL(el.dataset.img,el.dataset.size||'sm').then(u=>{if(u&&u!=='bad')el.src=u;else showFail(el,u==='bad'?'Photo couldn’t be read':'Photo missing')}).catch(()=>showFail(el,'Photo didn’t load. Close and reopen the app'))}}
 document.addEventListener('error',e=>{const el=e.target;if(el&&el.tagName==='IMG'&&el.dataset&&el.dataset.img)showFail(el,'Photo couldn’t be shown')},true);
 const img=(id,cls='',size='sm')=>id?`<img data-img="${esc(id)}" data-size="${size}" alt="" class="${cls}" decoding="async">`:'';
@@ -290,7 +308,7 @@ function render(){setNav();const a=$('#app');
 const firstImg=locs=>{for(const l of locs)for(const st of l.setups){if((st.images||[]).length)return st.images[0];const t=st.shots.find(t=>t.images.length);if(t)return t.images[0]}return null};
 function vHome(){const list=S.shoots.map(sh=>{const p=prog(allShots(sh));const fi=firstImg(sh.locations);
  return`<button class="card" data-act="open" data-id="${sh.id}"><div class="thumb">${fi?img(fi):'No photos yet'}</div><div>${sh.sample?'<span class="sample">Sample</span>':''}<h2>${esc(sh.name)}</h2><div class="mute small">${esc([sh.agent,fmtDate(sh.date)].filter(Boolean).join(' · '))}</div><div class="small" style="margin-top:6px">${sh.locations.length} locations · ${p.d}/${p.n} shots done</div><div class="bar"><i style="width:${p.pct}%"></i></div></div></button>`}).join('');
- return`<div class="row" style="justify-content:space-between;margin-bottom:18px"><h1>Shoots</h1><div class="row"><button class="btn" data-act="import-shoot">Import shoot</button><button class="btn solid" data-act="new-shoot">New shoot</button></div></div><div class="shoots">${list||'<p class="empty">No shoots yet. Create one to start planning.</p>'}</div>`}
+ return`<div class="row" style="justify-content:space-between;margin-bottom:18px"><h1>Shoots</h1><div class="row"><button class="btn" data-act="import-shoot">Import shoot</button><button class="btn solid" data-act="new-shoot">New shoot</button></div></div><div class="shoots">${list||'<p class="empty">No shoots yet. Create one to start planning.</p>'}</div><p class="small mute" style="margin-top:28px">Version ${APP_VERSION}</p>`}
 
 function vShoot(){const sh=shoot();const p=prog(allShots(sh));const cur=sh.currentShotId&&findShot(sh,sh.currentShotId);
  const tabs=[['plan','Itinerary'],['shots','Shot list'],['pack','Packing']].map(([k,l])=>`<button class="tab" role="tab" aria-selected="${ui.tab===k}" data-act="tab" data-tab="${k}">${l}</button>`).join('');
@@ -302,15 +320,18 @@ function vShoot(){const sh=shoot();const p=prog(allShots(sh));const cur=sh.curre
  <div class="small mute" style="margin-top:8px">${p.d} of ${p.n} shots done or skipped</div><div class="bar"><i style="width:${p.pct}%"></i></div></div>
  <div class="tabs" role="tablist">${tabs}</div>${ui.tab==='shots'?vShots(sh):ui.tab==='pack'?vPack(sh):vPlan(sh)}`}
 
-function vPlan(sh){const L=sh.locations;const r=routeURL(sh);
- return(r?`<a class="btn solid" href="${esc(r)}" target="_blank" rel="noopener" style="margin-bottom:18px">Full route in Google Maps · ${L.filter(l=>l.address).length} stops</a>`:'')+(L.map((l,i)=>{const shots=l.setups.flatMap(s=>s.shots);const p=prog(shots);
+function vPlan(sh){const L=sh.locations;const r=routeURL(sh);const open=L.flatMap(l=>l.setups.filter(permOpen).map(st=>`${st.name} (${PERM[st.perm].toLowerCase()})`));
+ return(open.length?`<div class="permnote"><b>${open.length} spot${open.length>1?'s':''} still need${open.length>1?'':'s'} permission:</b> ${esc(open.join(', '))}</div>`:'')+(r?`<a class="btn solid" href="${esc(r)}" target="_blank" rel="noopener" style="margin-bottom:18px">Full route in Google Maps · ${L.filter(l=>l.address).length} stops</a>`:'')+(L.map((l,i)=>{const shots=l.setups.flatMap(s=>s.shots);const p=prog(shots);
  return`<div class="loc"><div class="num">${i+1}</div><div><h2>${esc(l.name)}</h2>
  <div class="facts">${l.address?`<div><b>Address</b> ${esc(l.address)}</div>`:''}${l.parking?`<div><b>Parking</b> ${esc(l.parking)}</div>`:''}${l.time?`<div><b>Time</b> ${esc(l.time)}</div>`:''}${l.outfit?`<div><b>Outfit</b> ${esc(l.outfit)}</div>`:''}<div><b>Shots</b> ${p.d}/${p.n} done</div></div>
  <div class="row">${l.address?maps(l.address):''}</div>
- ${l.setups.length?`<div class="spots">${l.setups.map((st,si)=>`<div class="spot"><div class="spot-h"><span class="mute">${String.fromCharCode(97+si)}.</span> <b>${esc(st.name)}</b>${st.time?` <span class="mute small">· ${esc(st.time)}</span>`:''} <span class="mute small">· ${st.shots.length} shot${st.shots.length===1?'':'s'}</span></div>${spotStrip(st)}${st.address?`<div class="small">${esc(st.address)}</div>`:''}${st.note?`<div class="small mute">${esc(st.note)}</div>`:''}${st.address?`<div class="row" style="margin-top:6px">${maps(st.address)}</div>`:''}</div>`).join('')}</div>`:''}
+ ${l.setups.length?`<div class="spots">${l.setups.map((st,si)=>`<div class="spot"><div class="spot-h"><span class="mute">${String.fromCharCode(97+si)}.</span> <b>${esc(st.name)}</b>${st.time?` <span class="mute small">· ${esc(st.time)}</span>`:''} <span class="mute small">· ${st.shots.length} shot${st.shots.length===1?'':'s'}</span></div>${permLine(st)}${spotStrip(st)}${st.address?`<div class="small">${esc(st.address)}</div>`:''}${st.note?`<div class="small mute">${esc(st.note)}</div>`:''}${st.address?`<div class="row" style="margin-top:6px">${maps(st.address)}</div>`:''}</div>`).join('')}</div>`:''}
  <div class="ctrl"><button class="ic" data-act="loc-up" data-id="${l.id}" aria-label="Move up" ${i?'':'disabled'}>↑</button><button class="ic" data-act="loc-down" data-id="${l.id}" aria-label="Move down" ${i<L.length-1?'':'disabled'}>↓</button><button class="btn ghost" data-act="edit-loc" data-id="${l.id}">Edit</button><button class="btn ghost" data-act="add-setup" data-id="${l.id}">Add spot</button><button class="btn ghost" data-act="save-loc" data-id="${l.id}">${l.savedId&&S.locLib.some(x=>x.id===l.savedId)?'Update in library':'Save to library'}</button><button class="btn ghost" data-act="del-loc" data-id="${l.id}">Remove</button></div></div></div>`}).join('')||'<p class="empty">No locations yet. Add a new one, or pull in a location you’ve saved before.</p>')+
  `<div class="row" style="margin-top:12px"><button class="btn" data-act="add-loc">Add location</button><button class="btn ghost" data-act="from-loclib">Add saved location</button></div>`}
 
+const PERM={'':'Not set',none:'Not needed',needed:'Needed',requested:'Requested',confirmed:'Confirmed',denied:'Denied'};
+const permOpen=st=>['needed','requested','denied'].includes(st.perm);
+const permLine=st=>!st.perm||st.perm==='none'?'':`<div><span class="perm ${permOpen(st)?'warn':'ok'}">Permission: ${PERM[st.perm]}</span>${st.permContact?` <span class="small mute">${esc(st.permContact)}</span>`:''}${st.permNotes?`<div class="small mute">${esc(st.permNotes)}</div>`:''}</div>`;
 const spotStrip=st=>(st.images||[]).length?`<div class="spotimgs">${st.images.slice(0,4).map((id,k)=>`<button class="spotimg" data-act="lb-spot" data-id="${st.id}" data-i="${k}" aria-label="Spot photo ${k+1}">${img(id)}</button>`).join('')}${st.images.length>4?`<span class="mute small">+${st.images.length-4}</span>`:''}</div>`:'';
 function shotCard(t,st,i,n){return`<div class="shot"><div class="thumb" data-act="${t.images.length?'lb-shot':'upload-shot'}" data-id="${t.id}">${t.images.length?img(t.images[0])+(t.images.length>1?`<span class="count">${t.images.length} refs</span>`:''):'<span>＋<br>Add reference photos</span>'}</div>
  <div class="row" style="gap:6px"><span class="tag ${t.priority==='must'?'must':''}">${PRI[t.priority]}</span>${t.status!=='todo'?`<span class="tag done">${t.status==='done'?'Done':'Skipped'}</span>`:''}</div>
@@ -320,7 +341,7 @@ function shotCard(t,st,i,n){return`<div class="shot"><div class="thumb" data-act
 function vShots(sh){if(!sh.locations.length)return'<p class="empty">Add a location on the Itinerary tab first.</p>';const num=new Map(seq(sh).map((x,i)=>[x.t.id,i+1]));
  return sh.locations.map((l,li)=>`<section class="locgroup"><h2>${li+1}. ${esc(l.name)}</h2>${l.setups.map((st,si)=>`<div class="setup"><div class="setup-h"><h3>${esc(st.name)}</h3>
  <button class="ic" data-act="setup-up" data-id="${st.id}" aria-label="Move setup up" ${si?'':'disabled'}>↑</button><button class="ic" data-act="setup-down" data-id="${st.id}" aria-label="Move setup down" ${si<l.setups.length-1?'':'disabled'}>↓</button><button class="btn ghost" data-act="edit-setup" data-id="${st.id}">Edit</button></div>
- ${spotStrip(st)}${st.address||st.note||st.time?`<div class="small mute" style="margin-top:4px">${esc([st.address,st.time,st.note].filter(Boolean).join(' · '))}</div>`:''}
+ ${permLine(st)}${spotStrip(st)}${st.address||st.note||st.time?`<div class="small mute" style="margin-top:4px">${esc([st.address,st.time,st.note].filter(Boolean).join(' · '))}</div>`:''}
  <div class="grid">${st.shots.map((t,i)=>shotCard(t,st,i,num.get(t.id))).join('')}</div>
  <div class="row" style="margin-top:14px"><button class="btn" data-act="add-shot" data-id="${st.id}">Add shot</button><button class="btn ghost" data-act="from-lib" data-id="${st.id}">Add from library</button></div></div>`).join('')}
  <button class="btn ghost" data-act="add-setup" data-id="${l.id}" style="margin-top:16px">Add spot to ${esc(l.name)}</button></section>`).join('')}
@@ -390,7 +411,15 @@ function vPoseLib(tabs){const list=fuzzy(S.library,libQ,poseFields);
  <div class="ctrl">${tsu?`<button class="btn solid" data-act="lib-add" data-id="${p.id}">Add to shoot</button>`:''}<button class="btn ghost" data-act="edit-pose" data-id="${p.id}">Edit</button></div></div>`).join('')}</div>
  ${S.library.length?'':'<p class="empty">Your library is empty. Create a pose here, or open any shot and choose “Save to library”.</p>'}`}
 
-function vSettings(){return`<h1>Settings & data</h1>
+function problemReport(){const l=readLog();const n=S.shoots.reduce((a,sh)=>a+allShots(sh).length,0);
+ return[`Hudler Shoot Planner problem report`,`Version ${APP_VERSION} (${APP_DATE}) · ${STANDALONE?'Home Screen app':'browser'} · ${new Date().toLocaleString()}`,`Device: ${navigator.userAgent}`,
+  `Data: ${S.shoots.length} shoots, ${n} shots, ${S.library.length} library poses, ${S.locLib.length} saved locations`,`Saving: ${storageOK?'working':'FAILING'}`,'',
+  l.length?`Last ${Math.min(l.length,25)} problems (newest last):`:'No problems logged.',...l.slice(-25).map(e=>`${e.t.replace('T',' ').slice(0,19)} v${e.v} [${e.code}] ${e.msg}${e.ctx?' — '+e.ctx:''}`)].join('\n')}
+function vSettings(){const errs=readLog();return`<h1>Settings & data</h1>
+ <p class="small mute" style="margin-top:8px">Version ${APP_VERSION} · ${fmtDate(APP_DATE)} <button class="btn ghost" data-act="check-update" style="min-height:34px;margin-left:8px;font-size:13px">Check for update</button></p>
+ <h2 style="margin-top:28px">Problem report</h2>
+ <p class="small">${errs.length?`<b>${errs.length} problem${errs.length>1?'s':''} logged</b>, most recent ${esc(errs[errs.length-1].t.replace('T',' ').slice(0,16))} [${esc(errs[errs.length-1].code)}].`:'No problems logged.'} If something goes wrong, tap <b>Share report</b> and send it to Jack. It includes the app version, device and recent errors, but none of your photos or shoot details.</p>
+ <div class="row"><button class="btn" data-act="share-report">Share report</button><button class="btn ghost" data-act="copy-report">Copy</button>${errs.length?'<button class="btn ghost" data-act="clear-report">Clear log</button>':''}</div>
  <h2 style="margin-top:28px">Fonts</h2><p class="mute small">The Compass fonts aren’t included. Load your own font files below. They’re stored in this browser only and are used everywhere in the tool. Until then, titles use your device’s standard serif and body text uses the system sans.</p>
  ${[['serif','Compass Serif (titles)'],['sans','Compass Sans — regular'],['sansb','Compass Sans — medium/bold (optional)']].map(([k,l])=>`<div class="check" style="cursor:default"><span>${l}<small id="font-${k}">Checking…</small></span><button class="btn ghost" data-act="font" data-role="${k}">Load file</button><button class="ic" data-act="font-del" data-role="${k}" aria-label="Remove font">✕</button></div>`).join('')}
  <h2 style="margin-top:32px">Backup & restore</h2>
@@ -438,10 +467,12 @@ function editSetup(found,isNew,loc){const sh=shoot();const st=found?found.st:{id
  openSheet(`<h2>${isNew?'New setup / spot':'Setup / spot'}</h2>${fld('f-name','Name (e.g. Thames St pier, Living room sofa)',st.name)}
  <div class="f" style="margin-top:14px;font-size:14px;color:var(--mute)">Spot photos (what the location looks like; poses go on shots)</div><div class="imgs" id="f-simgs"></div>
  ${fld('f-saddr','Spot address or landmark (optional — adds map links)',st.address||'')}${fld('f-stime','Estimated time (optional)',st.time||'')}${fld('f-snote','Spot note (optional — e.g. behind the bike rack, face east)',st.note||'','area')}
+ <label class="f">Permission to shoot here<select id="f-perm">${Object.entries(PERM).map(([k,l])=>`<option value="${k}" ${(st.perm||'')===k?'selected':''}>${l}</option>`).join('')}</select></label>
+ ${fld('f-pcontact','Permission contact (name, phone or email)',st.permContact||'')}${fld('f-pnotes','Permission notes (fees, hours, rules, what was agreed)',st.permNotes||'','area')}
  <label class="f">Location<select id="f-loc">${sh.locations.map(l=>`<option value="${l.id}" ${l.id===(found?found.l.id:loc.id)?'selected':''}>${esc(l.name)}</option>`).join('')}</select></label>
  <div class="actions"><button class="btn" data-act="sheet-cancel">Cancel</button>${isNew?'':`<button class="btn ghost" id="del">Remove setup</button>`}<button class="btn solid grow" id="ok">Save</button></div>`);
  const simgs=imgEditor($('#f-simgs'),[...st.images]);
- $('#ok').onclick=()=>{st.name=v('f-name')||'Setup';st.address=v('f-saddr');st.time=v('f-stime');st.note=v('f-snote');st.images=[...simgs];const to=sh.locations.find(l=>l.id===$('#f-loc').value);
+ $('#ok').onclick=()=>{st.name=v('f-name')||'Setup';st.address=v('f-saddr');st.time=v('f-stime');st.note=v('f-snote');st.perm=$('#f-perm').value;st.permContact=v('f-pcontact');st.permNotes=v('f-pnotes');st.images=[...simgs];const to=sh.locations.find(l=>l.id===$('#f-loc').value);
   if(found&&to!==found.l){found.l.setups.splice(found.i,1);to.setups.push(st)}else if(isNew)to.setups.push(st);closeSheet();save();render();gcImages()};
  if(!isNew)$('#del').onclick=async()=>{const n=st.shots.length;if(await ask(`Remove “${st.name}”${n?` and its ${n} shot${n>1?'s':''}`:''}?`,'Remove')){found.l.setups.splice(found.i,1);save();render();gcImages()}}}
 
@@ -520,7 +551,7 @@ function mark(status){const sh=shoot();const t=findShot(sh,sh.currentShotId)?.t;
  if(nxt)sh.currentShotId=nxt.t.id;save();drawMode();
  toast(`${status==='done'?'Done':'Skipped'}: ${t.title}`,()=>{t.status=prev;sh.currentShotId=id;save();drawMode()},true)}
 function modeListSheet(){const sh=shoot();const cur=findShot(sh,sh.currentShotId);const where=cur&&(cur.st.address||cur.l.address);
- openSheet(`<h2>Shots & progress</h2>${cur?`<div class="note"><b>Now: ${esc(cur.l.name)} → ${esc(cur.st.name)}</b>${spotStrip(cur.st)}${where?`<div class="small">${esc(where)}</div><div class="row" style="margin-top:8px">${maps(where)}</div>`:''}${cur.st.note?`<div class="small mute" style="margin-top:6px">${esc(cur.st.note)}</div>`:''}</div>`:''}${sh.locations.map(l=>{const P=prog(l.setups.flatMap(s=>s.shots));return`<h3 style="margin-top:18px">${esc(l.name)} <span class="mute small">${P.d}/${P.n}</span></h3>${l.setups.map(st=>`<div class="small mute" style="margin-top:10px">${esc(st.name)}${st.address?' · '+esc(st.address):''}</div>`+st.shots.map(t=>`<button class="check" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;text-align:left;align-items:center" data-act="mode-jump" data-id="${t.id}"><span>${t.id===sh.currentShotId?'→ ':''}${esc(t.title)}<small>${esc(st.name)} · ${PRI[t.priority]}</small></span><span class="tag ${t.status==='done'?'done':''}" style="flex:none">${t.status==='todo'?'To do':t.status==='done'?'Done':'Skipped'}</span></button>`).join('')).join('')}`}).join('')}<div class="actions"><button class="btn solid grow" data-act="sheet-cancel">Close</button></div>`)}
+ openSheet(`<h2>Shots & progress</h2>${cur?`<div class="note"><b>Now: ${esc(cur.l.name)} → ${esc(cur.st.name)}</b>${permLine(cur.st)}${spotStrip(cur.st)}${where?`<div class="small">${esc(where)}</div><div class="row" style="margin-top:8px">${maps(where)}</div>`:''}${cur.st.note?`<div class="small mute" style="margin-top:6px">${esc(cur.st.note)}</div>`:''}</div>`:''}${sh.locations.map(l=>{const P=prog(l.setups.flatMap(s=>s.shots));return`<h3 style="margin-top:18px">${esc(l.name)} <span class="mute small">${P.d}/${P.n}</span></h3>${l.setups.map(st=>`<div class="small mute" style="margin-top:10px">${esc(st.name)}${st.address?' · '+esc(st.address):''}</div>`+st.shots.map(t=>`<button class="check" style="width:100%;background:none;border-left:0;border-right:0;border-bottom:0;text-align:left;align-items:center" data-act="mode-jump" data-id="${t.id}"><span>${t.id===sh.currentShotId?'→ ':''}${esc(t.title)}<small>${esc(st.name)} · ${PRI[t.priority]}</small></span><span class="tag ${t.status==='done'?'done':''}" style="flex:none">${t.status==='todo'?'To do':t.status==='done'?'Done':'Skipped'}</span></button>`).join('')).join('')}`}).join('')}<div class="actions"><button class="btn solid grow" data-act="sheet-cancel">Close</button></div>`)}
 function swipe(el,fn){if(!el)return;let x0=null,y0=0,moved=false;el.addEventListener('touchstart',e=>{x0=e.touches[0].clientX;y0=e.touches[0].clientY;moved=false},{passive:true});
  el.addEventListener('touchmove',e=>{if(x0!==null&&Math.abs(e.touches[0].clientX-x0)>12)moved=true},{passive:true});
  el.addEventListener('touchend',e=>{if(x0===null)return;const dx=e.changedTouches[0].clientX-x0,dy=e.changedTouches[0].clientY-y0;x0=null;if(Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5){el.dataset.swiped='1';fn(dx<0?1:-1)}});}
@@ -577,7 +608,7 @@ async function saveFile(blob,name,label,cta){const mb=(blob.size/1048576).toFixe
  if(dl){try{await dl.save({filename:name,data:blob});toast(`${label} ready (${mb} MB)`);return'saved'}catch(e){toast(e.code==='declined'?`${label} cancelled`:'Download failed: '+(e.message||e.code));return e.code==='declined'?'cancelled':'failed'}}
  const file=new File([blob],name,{type:blob.type||'application/octet-stream'});
  return new Promise(resolve=>{openSheet(`<h2>${esc(label)} ready</h2><p class="small">${esc(name)} · ${mb} MB</p><p class="small mute">On iPhone, choose “Save to Files” in the share sheet, then pick a folder.</p><div class="actions"><button class="btn" data-act="sheet-cancel">${cta?'Stop':'Close'}</button><button class="btn solid grow" id="savefile">${cta||'Save file'}</button></div>`,()=>resolve('cancelled'));
-  $('#savefile').onclick=async()=>{try{if(navigator.canShare&&navigator.canShare({files:[file]}))await navigator.share({files:[file],title:name});else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove()}sheetClose=null;closeSheet();toast(`${label} saved`);resolve('saved')}catch(e){if(e.name!=='AbortError')toast('Couldn’t save: '+e.message)}}})}
+  $('#savefile').onclick=async()=>{try{if(navigator.canShare&&navigator.canShare({files:[file]}))await navigator.share({files:[file],title:name});else{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove()}sheetClose=null;closeSheet();toast(`${label} saved`);resolve('saved')}catch(e){if(e.name!=='AbortError')fail('SHARE','Couldn’t save: '+e.message,e)}}})}
 /* backups and shoot files are saved in parts so no step holds more than ~35 MB of photos in memory (iPhone Safari crashes otherwise) */
 const PART_BYTES=35*1048576;
 async function planParts(ids){const parts=[[]];let cur=0;for(const id of ids){const r=await iget('images',id);if(!r||!r.buf)continue;const n=r.buf.byteLength;if(cur&&cur+n>PART_BYTES){parts.push([]);cur=0}parts[parts.length-1].push(id);cur+=n}return parts}
@@ -634,21 +665,22 @@ async function buildPdf(sh,onProg){const d=pdfDoc(432,768);const{W,H,M}=d;const 
   for(const[k,val]of[['Address',l.address],['Parking',l.parking],['Time',l.time],['Outfit',l.outfit]])if(val){const y0=d.y;d.para(val,{x:M+70,w:W-2*M-70,size:10});d.text(M+18,y0+13.5,k,'F1',9,.45);if(k==='Address')d.link(M+70,y0+2,W-2*M-70,d.y-y0,`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(val)}`)}
   l.setups.forEach((st,si)=>{d.para(`${String.fromCharCode(97+si)}.  ${st.name}${st.time?'  ·  '+st.time:''}  ·  ${st.shots.length} shot${st.shots.length===1?'':'s'}`,{x:M+18,w:W-2*M-18,font:'F2',size:10});
    if(st.address){const y0=d.y;d.para(st.address,{x:M+30,w:W-2*M-30,size:9.5,gray:.25});d.link(M+30,y0+2,W-2*M-30,d.y-y0,`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(st.address)}`)}
-   if(st.note)d.para(st.note,{x:M+30,w:W-2*M-30,size:9.5,gray:.45})})});
+   if(st.note)d.para(st.note,{x:M+30,w:W-2*M-30,size:9.5,gray:.45});
+   if(st.perm&&st.perm!=='none')d.para(`Permission: ${PERM[st.perm]}${st.permContact?' · '+st.permContact:''}${st.permNotes?' · '+st.permNotes:''}`,{x:M+30,w:W-2*M-30,size:9.5,font:permOpen(st)?'F2':'F1',gray:permOpen(st)?0:.45})})});
  // packing
  const{props,ward}=packLists(sh);if(props.size||ward.size||sh.extras.length){d.page();d.y+=8;d.para('Packing list',{font:'F3',size:22,serif:true});
   const sec=(t,items)=>{if(!items.length)return;d.y+=10;d.para(t,{font:'F2',size:11});for(const[txt,sub]of items){d.need(30);const y0=d.y;d.rect(M,y0+6,10,10,0,true);d.para(txt,{x:M+20,w:W-2*M-20,size:11});if(sub)d.para(sub,{x:M+20,w:W-2*M-20,size:8.5,gray:.5})}};
   sec('Props',[...props.values()].map(v=>[v.text,'For '+[...new Set(v.from)].join(', ')]));sec('Wardrobe',[...ward.values()].map(v=>[v.text,[...new Set(v.from)].join(', ')]));sec('Extra items',sh.extras.map(e=>[e.text,'']))}
  // spot page (spot photos) before each spot's shots, then one page per shot
  const spotPage=async({l,st})=>{d.page();const li=sh.locations.indexOf(l)+1;d.text(M,M+8,wrap(`${String(li).padStart(2,'0')} — ${l.name}`.toUpperCase(),8.5,W-2*M-80)[0]||'','F1',8.5,.45);d.text(W-M-tw('SPOT',8.5),M+8,'SPOT','F2',8.5,0);
-  const T=wrap(st.name,22,W-2*M,true),A=st.address?wrap(st.address,10.5,W-2*M):[],N=st.note?wrap(st.note,10.5,W-2*M):[];const textH=T.length*24+A.length*14+N.length*14+40;
+  const T=wrap(st.name,22,W-2*M,true),A=st.address?wrap(st.address,10.5,W-2*M):[],N=st.note?wrap(st.note,10.5,W-2*M):[];const textH=T.length*24+A.length*14+N.length*14+(st.perm&&st.perm!=='none'?32:0)+40;
   const imgs=[];for(const id of st.images.slice(0,4))imgs.push(await pdfImage(id));const extra=imgs.slice(1).filter(Boolean);
   const top=M+18,thumbH=extra.length?84:0,boxH=Math.max(220,H-M-textH-top-thumbH-(thumbH?8:0));
   if(imgs[0]){d.rect(M,top,W-2*M,boxH,.94);d.image(imgs[0],M,top,W-2*M,boxH)}else{d.rect(M,top,W-2*M,boxH,.6,true);d.text(M+16,top+boxH/2,'Photo couldn’t be included (format not supported here)','F1',11,.5)}
   if(extra.length){const tw2=(W-2*M-8*(extra.length-1))/extra.length;extra.forEach((im,k)=>{const x=M+k*(tw2+8);d.rect(x,top+boxH+8,tw2,thumbH,.94);d.image(im,x,top+boxH+8,tw2,thumbH)})}
   d.y=top+boxH+thumbH+(thumbH?8:0)+8;for(const ln of T){d.y+=24;d.text(M,d.y,ln,'F3',22)}
   if(A.length){const y0=d.y;for(const ln of A){d.y+=14;d.text(M,d.y,ln,'F1',10.5,.25)}d.link(M,y0+2,W-2*M,d.y-y0+4,`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(st.address)}`)}
-  for(const ln of N){d.y+=14;d.text(M,d.y,ln,'F1',10.5,.45)}d.y+=16;d.text(M,d.y,`${st.shots.length} shot${st.shots.length===1?'':'s'} here`,'F1',9,.45)};
+  for(const ln of N){d.y+=14;d.text(M,d.y,ln,'F1',10.5,.45)}if(st.perm&&st.perm!=='none'){for(const ln of wrap(`Permission: ${PERM[st.perm]}${st.permContact?' · '+st.permContact:''}`,10,W-2*M)){d.y+=14;d.text(M,d.y,ln,permOpen(st)?'F2':'F1',10,permOpen(st)?0:.45)}}d.y+=16;d.text(M,d.y,`${st.shots.length} shot${st.shots.length===1?'':'s'} here`,'F1',9,.45)};
  const items=[];{let k=0;for(const l of sh.locations)for(const st of l.setups){if((st.images||[]).length)items.push({spot:true,l,st});for(const t of st.shots)items.push({t,l,st,i:k++})}}
  for(const it of items){if(it.spot){await spotPage(it);continue}const{t,l,st,i}=it;onProg&&onProg(i+1,L.length);d.page();const li=sh.locations.indexOf(l)+1;
   const lab=`${String(li).padStart(2,'0')} — ${l.name} / ${st.name}`.toUpperCase();d.text(M,M+8,wrap(lab,8.5,W-2*M-80)[0]||'','F1',8.5,.45);const sn=`SHOT ${i+1} OF ${L.length}`;d.text(W-M-tw(sn,8.5),M+8,sn,'F2',8.5,0);
@@ -713,9 +745,9 @@ const A={
  'bulk-poses':()=>{const p=$('#pick');p.value='';p.onchange=async()=>{const fs=[...p.files];if(!fs.length)return;const tag='imported '+new Date().toISOString().slice(0,10);let n=0;
    for(const f of fs){const[id]=await addImages([f]);if(!id)continue;S.library.unshift({...blankShot(),id:uid(),title:(f.name||'Pose').replace(/\.[^.]+$/,'').replace(/[_-]+/g,' ').trim()||'Pose',images:[id],priority:'optional',tags:tag});n++;if(n%5===0||n===fs.length)toast(`Importing ${n}/${fs.length}…`)}
    await flush();libTab='poses';render();toast(`Added ${n} poses. Search “imported” to find them.`)};p.click()},
- pdf:()=>doPdf().catch(e=>toast('PDF failed: '+e.message)),
+ pdf:()=>doPdf().catch(e=>fail('PDF','PDF failed: '+e.message,e)),
  'send-shoot':async()=>{try{const sh=shoot();await flush();const ids=new Set();for(const t of allShots(sh))t.images.forEach(i=>ids.add(i));for(const l of sh.locations)for(const st of l.setups)(st.images||[]).forEach(i=>ids.add(i));
-   await exportInParts([...ids],{app:'hudler-shoot-planner',kind:'shoot',version:1,state:{shoots:[sh],library:[],locLib:[]}},(sh.name.replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'-')||'shoot')+'-shoot','Shoot file')}catch(e){toast('Couldn’t make shoot file: '+e.message)}},
+   await exportInParts([...ids],{app:'hudler-shoot-planner',kind:'shoot',version:1,state:{shoots:[sh],library:[],locLib:[]}},(sh.name.replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'-')||'shoot')+'-shoot','Shoot file')}catch(e){fail('SEND','Couldn’t make shoot file: '+e.message,e)}},
  'import-shoot':()=>{const p=$('#pickzip');p.value='';p.multiple=true;p.onchange=async()=>{const fs=[...p.files];if(!fs.length)return;try{const{d}=readPlannerZip(await fs[0].arrayBuffer());
    const names=d.state.shoots.map(s=>s.name||'Untitled');const dup=d.state.shoots.filter(s=>S.shoots.some(x=>x.id===s.id)).map(s=>s.name);
    if(!names.length&&!d.state.library.length)throw new Error('No shoots found in this file');
@@ -723,7 +755,7 @@ const A={
    if(!await ask(msg,dup.length?'Import and replace':'Import'))return;let tot={added:0,replaced:0,poses:0,locs:0,imgs:0},parts=d.parts||1;const seen=new Set();
    for(const f of fs){if(fs.length>1)toast(`Importing ${f.name}…`);const x=readPlannerZip(await f.arrayBuffer());seen.add(x.d.part||1);parts=x.d.parts||parts;const r=await importPlannerFile(x.z,x.d);for(const k in tot)tot[k]+=r[k]}
    ui.view='home';render();const miss=Math.max(0,parts-seen.size);
-   toast(`Imported${tot.added?`: ${tot.added} new`:''}${tot.replaced&&!tot.added?': updated':''}, ${tot.imgs} photos${miss?`. ${miss} more part${miss>1?'s':''} still to import`:''}`)}catch(e){toast('Import failed: '+e.message)}};p.click()},
+   toast(`Imported${tot.added?`: ${tot.added} new`:''}${tot.replaced&&!tot.added?': updated':''}, ${tot.imgs} photos${miss?`. ${miss} more part${miss>1?'s':''} still to import`:''}`)}catch(e){fail('IMPORT','Import failed: '+e.message,e)}};p.click()},
  'new-pose':()=>editPose({...blankShot(),title:'New pose',tags:'',_new:true}),
  'edit-pose':d=>editPose(S.library.find(p=>p.id===d.id)),
  pack:(d,el)=>{const sh=shoot();if(el.checked)sh.packed[d.key]=true;else delete sh.packed[d.key];save();render()},
@@ -737,16 +769,22 @@ const A={
  'mode-list':()=>modeListSheet(),
  'mode-jump':d=>{const sh=shoot();sh.currentShotId=d.id;if(M.mustOnly&&!modeList(sh).some(x=>x.t.id===d.id))M.mustOnly=false;closeSheet();save();drawMode()},
  'sheet-cancel':()=>closeSheet(),
- export:()=>doExport().catch(e=>toast('Backup failed: '+e.message)),
+ 'share-report':async()=>{const txt=problemReport();try{if(navigator.share){await navigator.share({title:'Shoot Planner problem report',text:txt});return}}catch(e){if(e.name==='AbortError')return}A['copy-report']()},
+ 'copy-report':async()=>{const txt=problemReport();try{await navigator.clipboard.writeText(txt);toast('Report copied. Paste it in a text to Jack.')}catch(e){openSheet(`<h2>Problem report</h2><p class="small mute">Select all and copy:</p><textarea style="width:100%;min-height:300px;font-size:12px">${esc(txt)}</textarea><div class="actions"><button class="btn solid grow" data-act="sheet-cancel">Close</button></div>`)}},
+ 'clear-report':async()=>{if(await ask('Clear the problem log?','Clear')){try{localStorage.removeItem(ELOG)}catch(e){}render()}},
+ 'check-update':()=>checkUpdate(true),
+ 'dismiss-update':()=>{$('#updbanner')?.remove()},
+ 'do-update':async()=>{toast('Updating…');try{for(const k of await caches.keys())await caches.delete(k)}catch(e){}try{const r=await navigator.serviceWorker?.getRegistration();await r?.update()}catch(e){}location.reload()},
+ export:()=>doExport().catch(e=>fail('BACKUP','Backup failed: '+e.message,e)),
  import:()=>{const p=$('#pickzip');p.value='';p.multiple=true;p.onchange=async()=>{const fs=[...p.files];if(!fs.length)return;
    if(!await ask(fs.length>1?`Replace everything in this app with this backup (${fs.length} parts)?`:'Replace everything in this app with this backup?','Restore'))return;
-   try{const r=await restoreParts(fs);render();toast(r.missing?`Restored ${r.shoots} shoots and ${r.images} photos. ${r.missing} of ${r.total} parts still to restore: use Import shoot on the remaining parts.`:`Restored ${r.shoots} shoots and ${r.images} photos`)}catch(e){toast('Restore failed: '+e.message)}};p.click()},
+   try{const r=await restoreParts(fs);render();toast(r.missing?`Restored ${r.shoots} shoots and ${r.images} photos. ${r.missing} of ${r.total} parts still to restore: use Import shoot on the remaining parts.`:`Restored ${r.shoots} shoots and ${r.images} photos`)}catch(e){fail('RESTORE','Restore failed: '+e.message,e)}};p.click()},
  font:d=>{const p=$('#pickfont');p.value='';p.onchange=async()=>{const f=p.files[0];if(!f)return;try{const buf=await f.arrayBuffer();const fam=d.role==='serif'?'Compass Serif':'Compass Sans';const ff=new FontFace(fam,buf,{weight:d.role==='sansb'?'600':'400'});await ff.load();document.fonts.add(ff);
    await iput('fonts',d.role,{buf,name:f.name});toast('Font loaded: '+f.name);fillStorage()}catch(e){toast('That file couldn’t be read as a font')}};p.click()},
  'font-del':async d=>{await idel('fonts',d.role);toast('Font removed. It goes away fully after you reopen the tool.');fillStorage()},
  'add-sample':()=>{S.shoots.push(sample());save();toast('Sample shoot added');ui.view='home';render()}
 };
-document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(!el||el.tagName==='INPUT'&&el.type==='checkbox'&&e.type==='click'&&el.dataset.act==='pack')return;const f=A[el.dataset.act];if(f){e.preventDefault();f(el.dataset,el)}});
+document.addEventListener('click',e=>{const el=e.target.closest('[data-act]');if(el)try{localStorage.setItem('hh-last',el.dataset.act+' · '+(ui.view||'')+' · '+new Date().toLocaleTimeString())}catch(_){};if(!el||el.tagName==='INPUT'&&el.type==='checkbox'&&e.type==='click'&&el.dataset.act==='pack')return;const f=A[el.dataset.act];if(f){e.preventDefault();f(el.dataset,el)}});
 document.addEventListener('change',e=>{const el=e.target;if(el.dataset&&el.dataset.act==='pack')A.pack(el.dataset,el)});
 document.addEventListener('input',e=>{if(e.target.id==='libq'){libQ=e.target.value;const pos=e.target.selectionStart;render();const q=$('#libq');q.focus();q.setSelectionRange(pos,pos)}});
 document.addEventListener('submit',e=>{if(e.target.id==='extraform'){e.preventDefault();const t=v('extratext');if(t){shoot().extras.push({id:uid(),text:t});save();render();$('#extratext')?.focus()}}});
@@ -755,6 +793,11 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'){if($('#lb').classLi
  if($('#mode').classList.contains('open')&&!$('#scrim').classList.contains('open')&&!$('#lb').classList.contains('open')){if(e.key==='ArrowRight')modeStep(1);if(e.key==='ArrowLeft')modeStep(-1)}});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flush()});
 
+/* ---------- update check: version.json is never cached, so this always sees the newest published version ---------- */
+async function checkUpdate(manual){try{if(!/^https?:$/.test(location.protocol)||/claude\.ai|claudeusercontent|anthropic/.test(location.hostname))return manual&&toast('Updates come from the hosted app');
+ const r=await fetch('version.json?'+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();
+ if(j.version>APP_VERSION){let b=$('#updbanner');if(!b){b=document.createElement('div');b.id='updbanner';document.body.appendChild(b)}b.innerHTML=`<span>Version ${esc(j.version)} is ready${j.note?': '+esc(j.note):''}.</span><span style="display:flex;gap:6px"><button data-act="do-update">Update now</button><button data-act="dismiss-update" style="background:transparent;color:inherit;border:1px solid currentColor">Later</button></span>`}
+ else if(manual)toast(`You’re up to date (version ${APP_VERSION})`)}catch(e){if(manual)toast('Couldn’t check for updates. Are you online?')}}
 /* ---------- boot ---------- */
 (async()=>{try{const s=await iget('kv','state');if(s){S=s;S.library||=[];S.locLib||=[];const u=await iget('kv','ui');if(u)ui=u}else{S.shoots=[sample()];await flush()}loadFonts();gcImages()}
  catch(e){storageOK=false;S.shoots=[sample()];setTimeout(()=>toast('This browser isn’t allowing saved data. Changes will be lost when you close the page.'),300)}
@@ -762,7 +805,8 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
  // offline support: only when served from a real web address (GitHub Pages etc.), never inside Claude's viewer
  try{if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost')&&!/claude\.ai|claudeusercontent|anthropic/.test(location.hostname)){
   navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{OFFLINE_OK=true;if(ui.view==='settings')render()}).catch(()=>{})}}catch(e){}
- if(STANDALONE){try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}}})();
+ if(STANDALONE){try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}}
+ checkUpdate(false);if(crashedLastTime)setTimeout(()=>toast('The app closed unexpectedly last time. Details are saved in Settings → Problem report.'),900)})();
 window.__hh={get S(){return S},flush,fuzzy,dropDb:()=>dbp&&dbp.then(d=>d.close()),buildBackup,restoreBackup,buildPdf,buildShootFile};
 }
 </script>

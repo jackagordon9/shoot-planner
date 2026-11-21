@@ -1,5 +1,5 @@
 // Offline support: serve the app from the device cache, refresh it in the background when online.
-const CACHE = 'shoot-planner-v8';
+const CACHE = 'shoot-planner-v9';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -15,6 +15,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  if (new URL(req.url).pathname.endsWith('/version.json')) return; // always ask the network for the latest version
   const key = req.mode === 'navigate' ? './index.html' : req;
   e.respondWith(caches.open(CACHE).then(async c => {
     const cached = await c.match(key, { ignoreSearch: true });
